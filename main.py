@@ -1,65 +1,160 @@
-import os
-import time
-from dataclasses import dataclass
-from typing import List
-import dspy
-import mlflow
-import mlflow.dspy
+# -*- coding: utf-8 -*-
+"""
+hierarchical_sentiment_pipeline.py
+这是一个分层情绪分析管线
+每个模块完成一个子任务，输出作为下一个模块的输入
+最终输出情绪分类和解释
+"""
 
-# =========================
-# 0) 基础配置
-# =========================
-# 选择你的 LLM
-os.environ["DEEPSEEK_API_KEY"] = "xxxxx"
+import os  # 导入操作系统模块，用于环境变量和文件操作
+import time  # 导入时间模块，用于记录运行时间
+import json  # 导入 JSON 模块，用于读写反馈数据
+from dataclasses import dataclass  # 用于创建简单的数据类存储样本
+from typing import List, Optional, Dict, Any  # 类型注解，增强代码可读性
 
+import dspy  # DSPy 框架，用于创建模块化 AI 管线
+import mlflow  # MLflow 框架，用于追踪训练和优化
+import mlflow.dspy  # DSPy 与 MLflow 的集成，支持自动记录
+
+# 设置 DeepSeek 的 API Key，用于调用 LLM 模型
+os.environ.setdefault("DEEPSEEK_API_KEY", "replace_with_your_key")
+
+# 初始化 LLM 对象，指定模型和 API
 lm = dspy.LM(
-    "openai/deepseek-chat",
-    api_key=os.environ["DEEPSEEK_API_KEY"],
-    api_base="https://api.deepseek.com/v1"
+    "openai/deepseek-chat",  # 模型名称
+    api_key=os.environ["DEEPSEEK_API_KEY"],  # 使用环境变量存储的 API Key
+    api_base="https://api.deepseek.com/v1"  # DeepSeek 的 API 地址
 )
-#全局选择模型
+
+# 配置 DSPy 使用刚刚初始化的 LLM 模型
 dspy.configure(lm=lm)
-#autolog是MLflow专门用于Mlflow和DSPY连接的模块,调用这个模块MLflow后，它会监视下面的代码（但不会自动启动网页服务）
+
+# 开启 MLflow 的自动追踪，让后续优化和训练过程被记录
 mlflow.dspy.autolog()
 
-# =========================
-# 1) 定义任务：标签
-# =========================
-#定义标签的输入输出标准，输入为文本，输出为情绪类别
-class SentimentSignature(dspy.Signature):
-    text = dspy.InputField(desc="输入一段文本")
-    sentiment = dspy.OutputField(
-        desc="主要或复合情绪，如 joy, anger, fear, neutral，或组合如 'joy and trust'", prefix="emotion"
+# 定义情绪提取模块的输入输出结构
+class EmotionExtractionSignature(dspy.Signature):
+    # 输入字段是原始文本
+    text = dspy.InputField(desc="输入原始文本")
+    # 输出字段是提取的情绪要素，以逗号分隔
+    emotions = dspy.OutputField(desc="提取文本中所有可能的情绪要素 逗号分隔")
 
-# =========================
-# 2) 模块定义
-# =========================
-#形参为dspy.Module，代表了创建的新模块是继承于DSPY的模块的，也就是新模块是一个新的DSPY模块
-class SentimentModule(dspy.Module):
+# 定义情绪强度预测模块的输入输出结构
+class EmotionIntensitySignature(dspy.Signature):
+    # 输入字段为上一步提取的情绪要素
+    emotions = dspy.InputField(desc="前一模块提取的情绪要素")
+    # 输入字段为原始文本
+    text = dspy.InputField(desc="原始文本")
+    # 输出字段为情绪强度，可以是 low/medium/high 或 0~1
+    intensity = dspy.OutputField(desc="情绪强度 low medium high 或 0~1")
+
+# 定义情绪分类模块的输入输出结构
+class SentimentSignature(dspy.Signature):
+    # 输入原始文本
+    text = dspy.InputField(desc="原始文本")
+    # 输入情绪要素
+    emotions = dspy.InputField(desc="前置模块输出的情绪要素")
+    # 输入情绪强度
+    intensity = dspy.InputField(desc="前置模块输出的情绪强度")
+    # 输出最终情绪分类或复合标签
+    sentiment = dspy.OutputField(desc="最终情绪分类或复合标签")
+
+# 定义情绪判定解释模块的输入输出结构
+class SentimentReasoningSignature(dspy.Signature):
+    # 输入原始文本
+    text = dspy.InputField(desc="原始文本")
+    # 输入最终情绪分类
+    sentiment = dspy.InputField(desc="前置模块输出的最终情绪")
+    # 输出解释为什么会得出这个情绪
+    reasoning = dspy.OutputField(desc="对情绪判定的简要解释")
+
+# 定义情绪提取模块
+class EmotionExtractor(dspy.Module):
     def __init__(self):
-        super().__init__()
-        self.predict = dspy.Predict(SentimentSignature)
-    #forward作为骨架和流程代连接线，调用模块做的方法
+        super().__init__()  # 调用父类初始化
+        # 使用刚定义的 signature 创建预测器
+        self.predict = dspy.Predict(EmotionExtractionSignature)
+
+    # 前向调用方法，输入文本输出情绪要素
     def forward(self, text: str):
         return self.predict(text=text)
 
-# =========================
-# 3) 数据集与指标
-# =========================
-#语法糖
+# 定义情绪强度预测模块
+class EmotionIntensity(dspy.Module):
+    def __init__(self):
+        super().__init__()
+        # 使用情绪强度 signature 创建预测器
+        self.predict = dspy.Predict(EmotionIntensitySignature)
+
+    # 前向调用方法，输入文本和情绪要素输出强度
+    def forward(self, text: str, emotions: str):
+        return self.predict(text=text, emotions=emotions)
+
+# 定义情绪分类模块
+class SentimentClassifier(dspy.Module):
+    def __init__(self):
+        super().__init__()
+        # 使用情绪分类 signature 创建预测器
+        self.predict = dspy.Predict(SentimentSignature)
+
+    # 前向调用方法，结合文本、情绪要素和强度输出最终情绪
+    def forward(self, text: str, emotions: str, intensity: str):
+        return self.predict(text=text, emotions=emotions, intensity=intensity)
+
+# 定义情绪判定解释模块
+class SentimentReasoner(dspy.Module):
+    def __init__(self):
+        super().__init__()
+        # 使用解释 signature 创建预测器
+        self.predict = dspy.Predict(SentimentReasoningSignature)
+
+    # 前向调用方法，输入文本和分类结果输出解释
+    def forward(self, text: str, sentiment: str):
+        return self.predict(text=text, sentiment=sentiment)
+
+# 定义完整的分层管线模块
+class HierarchicalSentimentSystem(dspy.Module):
+    # 可以传入一个优化好的分类模块，否则会新建
+    def __init__(self, sentiment_module: Optional[SentimentClassifier] = None):
+        super().__init__()
+        # 初始化情绪提取模块
+        self.extractor = EmotionExtractor()
+        # 初始化情绪强度预测模块
+        self.intensity = EmotionIntensity()
+        # 初始化分类模块
+        self.sentiment = sentiment_module or SentimentClassifier()
+        # 初始化判定解释模块
+        self.reasoner = SentimentReasoner()
+
+    # 前向调用方法，依次调用每个模块
+    def forward(self, text: str) -> Dict[str, Any]:
+        # 提取情绪要素
+        extracted = self.extractor(text=text)
+        emo = getattr(extracted, "emotions", "").strip()
+        # 预测情绪强度
+        intensity_out = self.intensity(text=text, emotions=emo)
+        intensity_val = getattr(intensity_out, "intensity", "").strip()
+        # 根据提取的情绪要素和强度做最终分类
+        sentiment_out = self.sentiment(text=text, emotions=emo, intensity=intensity_val)
+        sentiment_val = getattr(sentiment_out, "sentiment", "").strip()
+        # 输出分类理由
+        reason_out = self.reasoner(text=text, sentiment=sentiment_val)
+        reason_val = getattr(reason_out, "reasoning", "").strip()
+        # 返回整个管线结果
+        return {
+            "emotions": emo,
+            "intensity": intensity_val,
+            "sentiment": sentiment_val,
+            "reasoning": reason_val
+        }
+
+# 定义样本数据类
 @dataclass
 class Example:
-    text: str
-    label: str
-#上面那个等价于
-#class Example:
-   #def __init__(self, text: str, label: str):
-  #     self.text = text
-  #     self.label = label
+    text: str  # 样本文本
+    label: str  # 目标情绪标签
 
- #  def __repr__(self):
-   #    return f"Example(text={self.text!r}, label={self.label!r})"
-#这个是初始化训练标准，优化器会利用这个去优化模块
+# 构建小数据集
 def small_dataset() -> List[Example]:
     return [
         Example("我只是想把事情做好，结果还被批评。", "disappointment and helplessness"),
@@ -68,138 +163,134 @@ def small_dataset() -> List[Example]:
         Example("我以为努力就能被理解。", "regret and disappointment"),
         Example("笑着说没关系，其实很难过。", "sadness and suppression"),
     ]
-#给优化器定义一个打分标准，形参是正确答案和模块推算出来的
-def accuracy_metric(example, pred_sentiment: str) -> int:
-    #获取exampel的属性，也就是有标准答案就直接用，没有就
-    gold = getattr(example, "label", None) or getattr(example, "sentiment", None)
-    #.strip()去掉空格，.lower()转成小写
-    gold = (gold or "").strip().lower()
-    pred = (pred_sentiment or "").strip().lower()
-    #因为是等或不等而不是相似度，所以不用余弦相似度比较
-    return int(gold == pred)
 
-# =========================
-# 4) 优化流程
-# =========================
-#输入训练集和验证集，输出一个优化过的模块
-def optimize_module(trainset: List[Example], valset: List[Example]) -> dspy.Module:
-#嵌套函数是过滤作用，用过滤后的纯情绪调用打分函数
-    def metric_fn(ex, out_obj) -> int:
+# 字符串标准化函数
+def normalize(s: str) -> str:
+    return (s or "").strip().lower()
+
+# 准确率度量函数
+def accuracy_metric(example: Example, pred: str) -> int:
+    return int(normalize(example.label) == normalize(pred))
+
+# 优化情绪分类模块
+def optimize_sentiment(trainset: List[Example], valset: List[Example]) -> SentimentClassifier:
+    # 指标函数用于 MIPROv2 优化
+    def metric_fn(ex: Example, out_obj) -> float:
         return accuracy_metric(ex, getattr(out_obj, "sentiment", ""))
-# 定义一个没被优化过的情感分析模块
-    base_module = SentimentModule()
-# 选择一个优化器（不同的优化器适配的场景有所不同，这里推荐MIPROv2 ）
-    optimizer = dspy.MIPROv2(
-    #定义评分标准
-        metric=metric_fn,
-    #优化器自动生成多个提示词和提示例子
-    #自动化程度有4个档次None, 'light', 'medium', 'heavy'
-        auto="medium",
-    )
-#循环，把自己定义的输入，目标标签转化为dspy能识别的输入，目标
-    train_examples = [
-        dspy.Example(text=e.text, sentiment=e.label).with_inputs("text")
-        for e in trainset
-    ]
-    val_examples = [
-        dspy.Example(text=e.text, sentiment=e.label).with_inputs("text")
-        for e in valset
-    ]
-# 让optimizer利用训练集和验证集去优化模块base，生成一个新的模块optimized_module
-#compile是优化器的核心方法，基于现有的训练集和验证集对模块进行多次测试，以便模型选择最好的参数
-    optimized_module = optimizer.compile(
-    #初始模块
-        base_module,
-        trainset=train_examples,
-        valset=val_examples,
-        #对所有许可页面选择否
-        requires_permission_to_run=False,
-    )
-    return optimized_module
+    # 初始化分类模块
+    module = SentimentClassifier()
+    # 初始化优化器
+    optimizer = dspy.MIPROv2(metric=metric_fn, auto="medium")
+    # 转换训练集
+    train_ex = [dspy.Example(text=e.text, emotions="", intensity="", sentiment=e.label).with_inputs("text") for e in trainset]
+    val_ex = [dspy.Example(text=e.text, emotions="", intensity="", sentiment=e.label).with_inputs("text") for e in valset]
+    # 如果验证集为空，取训练集最后一个做验证
+    if len(val_ex) == 0 and len(train_ex) > 1:
+        val_ex.append(train_ex[-1])
+        train_ex = train_ex[:-1]
+    # 执行优化
+    return optimizer.compile(module, trainset=train_ex, valset=val_ex, requires_permission_to_run=False)
 
-# =========================
-# 5) 评估函数
-# =========================
-def evaluate(module: dspy.Module, dataset: List[Example]) -> float:
-#创建一个空列表，为了存放每一次的得分
+# 评估分类模块
+def evaluate(module: SentimentClassifier, dataset: List[Example]) -> float:
     scores = []
-#便利每一个样本
     for ex in dataset:
-    #一次产生一个base的变种，用这个来预测
-        out = module(ex.text)
-        #用这个函数accuracy_metric来对比预测结果和正确标签
+        # 调用模块获取预测
+        out = module(text=ex.text, emotions="", intensity="")
+        # 计算准确率
         scores.append(accuracy_metric(ex, getattr(out, "sentiment", "")))
-        #求准确率的平均值
-    return sum(scores) / max(len(scores), 1)
+    # 返回平均准确率
+    return sum(scores)/max(len(dataset),1)
 
-# =========================
-# 6) 主流程（带自学习逻辑）
-# =========================
+# 反馈文件路径
+_FEEDBACK_FILE = "feedback_history.json"
+
+# 加载已有反馈
+def load_feedback() -> List[Example]:
+    if os.path.exists(_FEEDBACK_FILE):
+        try:
+            with open(_FEEDBACK_FILE,"r",encoding="utf-8") as f:
+                return [Example(**d) for d in json.load(f)]
+        except:
+            return []
+    return []
+
+# 保存反馈到文件
+def save_feedback(data: List[Example]) -> None:
+    with open(_FEEDBACK_FILE,"w",encoding="utf-8") as f:
+        json.dump([e.__dict__ for e in data], f, ensure_ascii=False, indent=2)
+
+# 主函数
 def main():
-    save_path = "optimized_sentiment_v2"
-    #把用户的输入标签和文本记录在表格
-    feedback_data: List[Example] = []
+    save_path = "optimized_sentiment_classifier"
+    feedback_data: List[Example] = load_feedback()  # 读取历史反馈
 
-    # ✅ 加载或初始化模块
+    # 加载已有优化模块或新建
     if os.path.exists(save_path):
-        print(f"[Load] 已检测到优化模型，直接加载: {save_path}")
-        module = dspy.load(save_path)
+        print(f"[Load] existing sentiment module")
+        sentiment_module = dspy.load(save_path)
+        # 兼容类型不匹配
+        if not isinstance(sentiment_module, SentimentClassifier):
+            base = SentimentClassifier()
+            if hasattr(sentiment_module,"predict"):
+                base.predict = getattr(sentiment_module,"predict")
+            sentiment_module = base
     else:
-    #把基础训练内容返回到data
         data = small_dataset()
-        #把基础训练内容划分为训练集和验证集
         trainset, valset = data[:3], data[3:]
-        #初始化一个初始模块
-        baseline = SentimentModule()
-        #评估一下基础模块
-        base_acc = evaluate(baseline, valset)
-        print(f"[Baseline] Val Accuracy = {base_acc:.3f}")
+        sentiment_module = optimize_sentiment(trainset,valset)
+        sentiment_module.save(save_path,save_program=True)
 
-        print("[Optimizer] Start optimizing ...")
-        #记录一下当前时间
-        t0 = time.time()
-        #运行优化模块函数，用优化器dspy.MIPROv2把模块优化
-        module = optimize_module(trainset, valset)
-        print(f"[Optimizer] Done in {time.time()-t0:.1f}s")
-        #看一下优化后的效果
-        opt_acc = evaluate(module, valset)
-        print(f"[Optimized] Val Accuracy = {opt_acc:.3f}")
-        module.save(save_path, save_program=True)
+    # 初始化分层管线系统
+    system = HierarchicalSentimentSystem(sentiment_module=sentiment_module)
+    print("Hierarchical sentiment system started. exit/quit/q to stop")
 
-    # ✅ 主交互循环
-    print("\n进入自学习情绪识别系统。输入一句话试试看！")
     while True:
-        user_text = input("\n请输入一句话（或输入 exit 退出）：").strip()
-        if user_text.lower() in ["exit", "quit", "q"]:
-            print("退出程序。")
+        try:
+            user_text = input("\n输入文本：").strip()  # 获取用户输入
+        except (EOFError,KeyboardInterrupt):
+            print("exit")
             break
-        
-        #调用优化后的模块进行干活
-        result = module(user_text)
-        #取出判断就结果里的情感属性，也就是取出最终结果
-        sentiment = getattr(result, "sentiment", "unknown")
-        print(f"→ 判定结果：{sentiment}")
+        if user_text.lower() in ("exit","quit","q"):
+            break
 
-        feedback = input("这个判断正确吗？(y/n)：").strip().lower()
-        if feedback == "n":
-            correct_label = input("那正确答案是？：").strip()
-            feedback_data.append(Example(user_text, correct_label))
-            print("✅ 已记录反馈样本。")
+        # 调用管线获取所有模块输出
+        result = system(user_text)
+        print("→ sentiment:", result.get("sentiment","unknown"))
+        if result.get("emotions",""):
+            print("→ emotions:", result["emotions"])
+        if result.get("intensity",""):
+            print("→ intensity:", result["intensity"])
+        if result.get("reasoning",""):
+            print("→ reasoning:", result["reasoning"])
 
-        # 每积累 1 条反馈后自动优化一次
-        if len(feedback_data) >= 1:
-            print("\n[Re-Optimize] 收集到 1 条新样本，开始自我优化 ...")
-            data = small_dataset() + feedback_data
-            trainset, valset = data[:int(0.7*len(data))], data[int(0.7*len(data)):]
-            optimized = optimize_module(trainset, valset)
-            optimized.save(save_path, save_program=True)
-            module = optimized
-            feedback_data = []
-            print("[Re-Optimize] ✅ 模块已自我进化完毕并重新加载！")
+        # 收集用户反馈
+        feedback = input("判断正确吗? y/n:").strip().lower()
+        if feedback=="n":
+            label = input("正确标签:").strip()
+            if label:
+                feedback_data.append(Example(user_text,label))
+                save_feedback(feedback_data)  # 保存反馈
 
-    print("\n[MLflow] 查看追踪：运行 → mlflow ui --port 5000")
-    print("然后访问 http://127.0.0.1:5000")
-#__name__在程序运行时会被自动分配的变量，当==__main__,代表直接运行，当==__auto_sentiment_lab__代表被间接运行
-#当直接运行才会调用主函数
-if __name__ == "__main__":
+        # 每积累 N 条反馈执行一次优化
+        N=2
+        if len(feedback_data)>=N:
+            print(f"[Re-Optimize] collected {len(feedback_data)} feedback samples")
+            data_all = small_dataset()+feedback_data
+            split=int(0.8*len(data_all))
+            if split<1: split=1
+            trainset,valset=data_all[:split],data_all[split:]
+            if len(valset)==0 and len(trainset)>1:
+                valset=[trainset[-1]]
+                trainset=trainset[:-1]
+            optimized=optimize_sentiment(trainset,valset)
+            optimized.save(save_path,save_program=True)
+            # 更新管线里的分类模块
+            system.sentiment=optimized
+            feedback_data=[]  # 清空临时反馈
+            print("[Re-Optimize] module updated")
+
+    print("MLflow run: mlflow ui --port 5000")
+
+if __name__=="__main__":
     main()
