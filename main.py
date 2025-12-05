@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 hierarchical_sentiment_pipeline.py
 这是一个分层情绪分析管线
@@ -67,50 +66,68 @@ class SentimentReasoningSignature(dspy.Signature):
     sentiment = dspy.InputField(desc="前置模块输出的最终情绪")
     # 输出解释为什么会得出这个情绪
     reasoning = dspy.OutputField(desc="对情绪判定的简要解释")
+# 定义断言函数
+def sentiment_reward(output):
+    return 1.0 if getattr(output,"sentiment","") in {"positive","negative","neutral"} else 0.0
+
+def emotion_extraction_reward(output):
+    return 1.0 if isinstance(getattr(output,"emotions",""), str) else 0.0
+
+def emotion_intensity_reward(output):
+    val = getattr(output,"intensity","")
+    if isinstance(val,(int,float)):
+        return 1.0 if 0.0<=val<=1.0 else 0.0
+    elif isinstance(val,str):
+        return 1.0 if val.lower() in {"low","medium","high"} else 0.0
+    return 0.0
+
+def sentiment_reasoning_reward(output):
+    return 1.0 if isinstance(getattr(output,"reasoning",""), str) and getattr(output,"reasoning","").strip() else 0.0
 
 # 定义情绪提取模块
 class EmotionExtractor(dspy.Module):
     def __init__(self):
         super().__init__()  # 调用父类初始化
-        # 使用刚定义的 signature 创建预测器
         self.predict = dspy.Predict(EmotionExtractionSignature)
 
     # 前向调用方法，输入文本输出情绪要素
     def forward(self, text: str):
-        return self.predict(text=text)
+        # 使用 Refine 包装预测，实现断言机制
+        refined = dspy.Refine(self.predict,reward_fn=emotion_extraction_reward,max_attempts=3)(text=text)
+        return refined
 
 # 定义情绪强度预测模块
 class EmotionIntensity(dspy.Module):
     def __init__(self):
         super().__init__()
-        # 使用情绪强度 signature 创建预测器
         self.predict = dspy.Predict(EmotionIntensitySignature)
 
     # 前向调用方法，输入文本和情绪要素输出强度
     def forward(self, text: str, emotions: str):
-        return self.predict(text=text, emotions=emotions)
+        refined = dspy.Refine(self.predict,reward_fn=emotion_intensity_reward,max_attempts=3)(text=text,emotions=emotions)
+        return refined
 
 # 定义情绪分类模块
 class SentimentClassifier(dspy.Module):
     def __init__(self):
         super().__init__()
-        # 使用情绪分类 signature 创建预测器
         self.predict = dspy.Predict(SentimentSignature)
 
     # 前向调用方法，结合文本、情绪要素和强度输出最终情绪
     def forward(self, text: str, emotions: str, intensity: str):
-        return self.predict(text=text, emotions=emotions, intensity=intensity)
+        refined = dspy.Refine(self.predict,reward_fn=sentiment_reward,max_attempts=3)(text=text,emotions=emotions,intensity=intensity)
+        return refined
 
 # 定义情绪判定解释模块
 class SentimentReasoner(dspy.Module):
     def __init__(self):
         super().__init__()
-        # 使用解释 signature 创建预测器
         self.predict = dspy.Predict(SentimentReasoningSignature)
 
     # 前向调用方法，输入文本和分类结果输出解释
     def forward(self, text: str, sentiment: str):
-        return self.predict(text=text, sentiment=sentiment)
+        refined = dspy.Refine(self.predict,reward_fn=sentiment_reasoning_reward,max_attempts=3)(text=text,sentiment=sentiment)
+        return refined
 
 # 定义完整的分层管线模块
 class HierarchicalSentimentSystem(dspy.Module):
